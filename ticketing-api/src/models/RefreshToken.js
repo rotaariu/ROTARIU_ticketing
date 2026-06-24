@@ -21,6 +21,8 @@ module.exports = (sequelize) => {
       type: DataTypes.DATE,
       allowNull: false
     }
+  }, {
+    tableName: 'RefreshTokens'
   });
 
   RefreshToken.associate = (models) => {

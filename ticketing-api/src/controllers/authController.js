@@ -4,15 +4,29 @@ const { z } = require('zod');
 const { User, RefreshToken } = require('../models');
 
 const registerSchema = z.object({
-  email: z.string().email({ message: "Email non valida" }),
-  password: z.string().min(8, { message: "La password deve contenere almeno 8 caratteri" }),
-  name: z.string().min(1, { message: "Il nome è obbligatorio" })
+  email: z.string().email({ message: 'Email non valida' }),
+  password: z.string().min(8, { message: 'La password deve contenere almeno 8 caratteri' }),
+  name: z.string().min(1, { message: 'Il nome è obbligatorio' })
 });
 
 const loginSchema = z.object({
   email: z.string().email(),
   password: z.string()
 });
+
+// 9.3
+const updateMeSchema = z.object({
+  name: z.string().min(1).optional(),
+  currentPassword: z.string().optional(),
+  newPassword: z.string().min(8).optional()
+}).refine(
+  (data) => {
+    // Se viene fornita newPassword, currentPassword è obbligatoria
+    if (data.newPassword && !data.currentPassword) return false;
+    return true;
+  },
+  { message: 'Per cambiare password è richiesta la password attuale (currentPassword).' }
+);
 
 const generateAccessToken = (user) => {
   return jwt.sign(
@@ -30,7 +44,7 @@ const generateRefreshToken = (user) => {
   );
 };
 
-exports.register = async (req, res) => {
+exports.register = async (req, res, next) => {
   try {
     const validatedData = registerSchema.parse(req.body);
 
@@ -57,11 +71,11 @@ exports.register = async (req, res) => {
     if (err instanceof z.ZodError || err?.name === 'ZodError') {
       return res.status(400).json({ errors: err.errors });
     }
-    return res.status(500).json({ error: 'Errore interno del server.' });
+    next(err);
   }
 };
 
-exports.login = async (req, res) => {
+exports.login = async (req, res, next) => {
   try {
     const validatedData = loginSchema.parse(req.body);
 
@@ -76,35 +90,29 @@ exports.login = async (req, res) => {
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 7);
 
-    await RefreshToken.create({
-      token: refreshToken,
-      userId: user.id,
-      expiresAt
-    });
+    await RefreshToken.create({ token: refreshToken, userId: user.id, expiresAt });
 
-    return res.json({ accessToken, refreshToken });
+    return res.json({ id: user.id, accessToken, refreshToken });
   } catch (err) {
     if (err instanceof z.ZodError || err?.name === 'ZodError') {
       return res.status(400).json({ errors: err.errors });
     }
-    return res.status(500).json({ error: 'Errore interno del server.' });
+    next(err);
   }
 };
 
-exports.refresh = async (req, res) => {
+exports.refresh = async (req, res, next) => {
   const { refreshToken } = req.body;
   if (!refreshToken) {
     return res.status(400).json({ error: 'Refresh token richiesto.' });
   }
 
   try {
-    // 1. Prima verifica la firma JWT (se è manomesso, lancia eccezione subito)
-    const decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
+    jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
 
-    // 2. Poi controlla che esista nel DB e non sia scaduto
     const dbToken = await RefreshToken.findOne({
       where: { token: refreshToken },
-      include: [{ model: require('../models').User, as: 'user' }]
+      include: [{ model: User, as: 'user' }]
     });
 
     if (!dbToken) {
@@ -123,7 +131,7 @@ exports.refresh = async (req, res) => {
   }
 };
 
-exports.logout = async (req, res) => {
+exports.logout = async (req, res, next) => {
   const { refreshToken } = req.body;
   if (!refreshToken) {
     return res.status(400).json({ error: 'Refresh token richiesto.' });
@@ -131,8 +139,82 @@ exports.logout = async (req, res) => {
 
   try {
     await RefreshToken.destroy({ where: { token: refreshToken } });
-    return res.json({ message: 'Logout effettuato con successo.' });
+    return res.status(204).send();
   } catch (err) {
-    return res.status(500).json({ error: 'Errore durante il logout.' });
+    next(err);
+  }
+};
+
+// GET /auth/me
+exports.getMe = async (req, res, next) => {
+  try {
+    const user = await User.findByPk(req.user.userId, {
+      attributes: ['id', 'email', 'name', 'createdAt', 'updatedAt']
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: 'Utente non trovato.' });
+    }
+
+    return res.json(user);
+  } catch (err) {
+    next(err);
+  }
+};
+
+// GET /auth/users/:id
+exports.getUserById = async (req, res, next) => {
+  try {
+    const user = await User.findByPk(req.params.id, {
+      attributes: ['id', 'name', 'email']
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: 'Utente non trovato.' });
+    }
+
+    return res.json(user);
+  } catch (err) {
+    next(err);
+  }
+};
+
+// PUT /auth/me
+exports.updateMe = async (req, res, next) => {
+  try {
+    const data = updateMeSchema.parse(req.body);
+
+    const user = await User.findByPk(req.user.userId);
+    if (!user) {
+      return res.status(404).json({ error: 'Utente non trovato.' });
+    }
+
+    // Aggiorna nome
+    if (data.name !== undefined) {
+      user.name = data.name;
+    }
+
+    // Aggiorna password
+    if (data.newPassword) {
+      const valid = await bcrypt.compare(data.currentPassword, user.passwordHash);
+      if (!valid) {
+        return res.status(401).json({ error: 'Password attuale non corretta.' });
+      }
+      user.passwordHash = await bcrypt.hash(data.newPassword, 10);
+    }
+
+    await user.save();
+
+    return res.json({
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      updatedAt: user.updatedAt
+    });
+  } catch (err) {
+    if (err instanceof z.ZodError || err?.name === 'ZodError') {
+      return res.status(400).json({ errors: err.errors });
+    }
+    next(err);
   }
 };

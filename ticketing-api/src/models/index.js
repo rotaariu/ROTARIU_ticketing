@@ -19,6 +19,14 @@ db.User = require('./User')(sequelize, Sequelize.DataTypes);
 
 db.RefreshToken = require('./RefreshToken')(sequelize, Sequelize.DataTypes);
 
+db.Project = require('./Project')(sequelize, Sequelize.DataTypes);
+
+db.ProjectMember = require('./ProjectMember')(sequelize, Sequelize.DataTypes);
+
+db.Ticket = require('./Ticket')(sequelize, Sequelize.DataTypes);
+
+db.Comment = require('./Comment')(sequelize, Sequelize.DataTypes);
+
 Object.keys(db).forEach(modelName => {
   if (db[modelName].associate) {
     db[modelName].associate(db);
