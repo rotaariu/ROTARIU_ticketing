@@ -1,0 +1,132 @@
+services:
+
+  # ─── Infrastruttura ──────────────────────────────────────────────────────────
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: ticketing_postgres
+    environment:
+      POSTGRES_USER: dev_user
+      POSTGRES_PASSWORD: dev_password
+      POSTGRES_DB: ticketing_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - ticketing-api_pgdata:/var/lib/postgresql/data
+    networks:
+      - ticketing_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dev_user -d ticketing_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: ticketing_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    networks:
+      - ticketing_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: ticketing_mailpit
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # UI web → http://localhost:8025
+    networks:
+      - ticketing_network
+
+  # ─── Migrazione DB (eseguita una volta sola all'avvio) ───────────────────────
+
+  migrate:
+    build:
+      context: ./ticketing-api
+      dockerfile: Dockerfile
+    container_name: ticketing_migrate
+    command: npx sequelize-cli db:migrate
+    environment:
+      NODE_ENV: development
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: dev_user
+      DB_PASSWORD: dev_password
+      DB_NAME: ticketing_db
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - ticketing_network
+    restart: "no"
+
+  # ─── Applicazione principale ─────────────────────────────────────────────────
+
+  api:
+    build:
+      context: ./ticketing-api
+      dockerfile: Dockerfile
+    container_name: ticketing_api
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: development
+      PORT: 3000
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: dev_user
+      DB_PASSWORD: dev_password
+      DB_NAME: ticketing_db
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      JWT_ACCESS_SECRET: super_secret_access_key_123!
+      JWT_REFRESH_SECRET: super_secret_refresh_key_456!
+      JWT_ACCESS_EXPIRATION: 15m
+      JWT_REFRESH_EXPIRATION: 7d
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - ticketing_network
+    restart: unless-stopped
+
+  # ─── Email worker ─────────────────────────────────────────────────────────────
+
+  email-worker:
+    build:
+      context: ./email-worker
+      dockerfile: Dockerfile
+    container_name: ticketing_email_worker
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_FROM: noreply@ticketing.local
+    depends_on:
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    networks:
+      - ticketing_network
+    restart: unless-stopped
+
+volumes:
+  ticketing-api_pgdata:
+  redisdata:
+
+networks:
+  ticketing_network:
+    driver: bridge

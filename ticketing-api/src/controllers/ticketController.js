@@ -46,6 +46,13 @@ exports.createTicket = async (req, res, next) => {
     const projectId = req.params.id;
     const createdById = req.user.userId;
 
+    if (validatedData.assigneeId) {
+      const assigneeExists = await User.findByPk(validatedData.assigneeId, { attributes: ['id'] });
+      if (!assigneeExists) {
+        return res.status(404).json({ error: 'Utente assegnato non trovato.' });
+      }
+    }
+
     const newTicket = await Ticket.create({
       title: validatedData.title,
       description: validatedData.description,
@@ -208,7 +215,21 @@ exports.updateTicket = async (req, res, next) => {
       if (data.description !== undefined) found.description = data.description;
       if (data.status      !== undefined) found.status      = data.status;
       if (data.priority    !== undefined) found.priority    = data.priority;
-      if ('assigneeId' in data)           found.assigneeId  = data.assigneeId;
+
+      if ('assigneeId' in data) {
+        if (data.assigneeId !== null) {
+          const assigneeExists = await User.findByPk(data.assigneeId, {
+            attributes: ['id'],
+            transaction: t
+          });
+          if (!assigneeExists) {
+            const err = new Error('Utente assegnato non trovato.');
+            err.status = 404;
+            throw err;
+          }
+        }
+        found.assigneeId = data.assigneeId;
+      }
 
       await found.save({ transaction: t });
 
@@ -243,6 +264,9 @@ exports.updateTicket = async (req, res, next) => {
   } catch (err) {
     if (err instanceof z.ZodError || err?.name === 'ZodError') {
       return res.status(400).json({ errors: err.errors });
+    }
+    if (err.status === 404) {
+      return res.status(404).json({ error: err.message });
     }
     next(err);
   }

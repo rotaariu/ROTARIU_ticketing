@@ -15,6 +15,7 @@ const { sequelize } = require('./models');
 
 // 5. INIZIALIZZA EXPRESS
 const app = express();
+const morgan = require('morgan');
 
 // CORS: necessario per Swagger UI e client browser
 app.use((req, res, next) => {
@@ -30,13 +31,26 @@ app.use((req, res, next) => {
 const rateLimit = require('express-rate-limit');
 
 const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minuti
-  max: 1000000, // test
+  windowMs: 15 * 60 * 1000,
+  max: process.env.NODE_ENV === 'production' ? 5 : 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    const retryAfter = Math.ceil((req.rateLimit.resetTime - Date.now()) / 1000);
+    res.setHeader('Retry-After', retryAfter);
+    res.status(429).json({
+      error: 'TOO_MANY_REQUESTS',
+      message: 'Troppi tentativi di login. Riprova tra qualche minuto.',
+      statusCode: 429,
+      retryAfter
+    });
+  }
 });
 
 app.use(limiter);
 
 app.use(express.json());
+app.use(morgan('dev'));
 
 const authRoutes = require('./routes/authRoutes');
 const projectRoutes = require('./routes/projectRoutes');
